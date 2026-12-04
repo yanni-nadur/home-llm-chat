@@ -26,9 +26,13 @@ npm start
 O script:
 
 1. Instala dependências se `node_modules` estiver ausente
-2. Carrega o modelo e sobe o servidor do LM Studio (se a CLI `lms` existir)
-3. Inicia API + interface
-4. Mostra as URLs do PC e do celular
+2. Garante que o Bionic/LM Studio responde à CLI `lms` (reinicia o app se estiver travado)
+3. Sobe o servidor local (`lms server start --port 1234`)
+4. Carrega o modelo
+5. Inicia API + interface
+6. Mostra as URLs do PC e do celular
+
+Se o Bionic estiver travado com “Acesso negado”, o script pede elevação (UAC) para reiniciar. Se ainda falhar, feche pelo tray/Gerenciador de Tarefas e rode `npm start` de novo.
 
 - No PC: http://localhost:5173
 - No celular: o script imprime `http://SEU_IP:5173`

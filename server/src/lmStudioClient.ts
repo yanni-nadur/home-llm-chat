@@ -19,25 +19,53 @@ export type ChatRequest = {
 
 // -- OPERATIONS
 
+function createLmStudioConnectionError(error: unknown): Error
+{
+    let detail = error instanceof Error ? error.message : "erro desconhecido";
+
+    if (
+        detail === "fetch failed"
+        || detail.includes("ECONNREFUSED")
+        || detail.includes("ENOTFOUND")
+        || detail.includes("network")
+    )
+    {
+        return new Error(
+            `LM Studio offline em ${lmStudioBaseUrl}. Abra o app, carregue o modelo e inicie o servidor local.`
+        );
+    }
+
+    return new Error(`Falha ao falar com o LM Studio: ${detail}`);
+}
+
 export async function createChatCompletion(request: ChatRequest): Promise<Response>
 {
     let modelId = request.modelId ?? defaultModelId;
     let url = `${lmStudioBaseUrl}/v1/chat/completions`;
-    let response = await fetch(url, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-            model: modelId,
-            messages: request.messages,
-            temperature: request.temperature ?? 0.7,
-            max_tokens: request.maxTokens ?? 512,
-            stream: request.stream ?? false
-        })
-    });
 
-    return response;
+    try
+    {
+        return await fetch(url, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                model: modelId,
+                messages: request.messages,
+                temperature: request.temperature ?? 0.7,
+                max_tokens: request.maxTokens ?? 512,
+                stream: request.stream ?? false,
+                // Gemma 4 (e similares) gastam o budget em reasoning_content
+                // e ignoram o formato; "none" força a resposta em content.
+                reasoning_effort: "none"
+            })
+        });
+    }
+    catch (error)
+    {
+        throw createLmStudioConnectionError(error);
+    }
 }
 
 export async function createChatText(request: ChatRequest): Promise<string>
@@ -50,7 +78,7 @@ export async function createChatText(request: ChatRequest): Promise<string>
     if (!response.ok)
     {
         let errorText = await response.text();
-        throw new Error(`LM Studio error ${response.status}: ${errorText}`);
+        throw new Error(`Erro do LM Studio ${response.status}: ${errorText}`);
     }
 
     let payload = await response.json() as {

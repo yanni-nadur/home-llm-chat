@@ -16,7 +16,12 @@ import {
     pingLmStudio,
     type ChatMessage
 } from "./lmStudioClient.js";
-import { buildSystemPrompt, distillStyleFromText, type StylePack } from "./styleService.js";
+import {
+    applyRoleplayFormatLock,
+    buildSystemPrompt,
+    distillStyleFromText,
+    type StylePack
+} from "./styleService.js";
 
 // -- VARIABLES
 
@@ -104,12 +109,15 @@ app.post("/api/chat", async (request, response) =>
             ? body.stylePackArray
             : [];
         let systemPrompt = buildSystemPrompt(stylePackArray);
+        let userMessageArray = applyRoleplayFormatLock(
+            body.messages.filter((message) => message.role !== "system")
+        );
         let messages: ChatMessage[] = [
             {
                 role: "system",
                 content: systemPrompt
             },
-            ...body.messages.filter((message) => message.role !== "system")
+            ...userMessageArray
         ];
         let wantsStream = body.stream !== false;
         let upstream = await createChatCompletion({

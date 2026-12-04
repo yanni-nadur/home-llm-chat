@@ -57,7 +57,7 @@ export async function streamChat(params: {
             modelId: params.modelId,
             stream: true,
             temperature: 0.7,
-            maxTokens: 700
+            maxTokens: 2048
         })
     });
 

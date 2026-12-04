@@ -1,6 +1,12 @@
 // -- IMPORTS
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+    useEffect,
+    useRef,
+    useState,
+    type FormEvent,
+    type KeyboardEvent
+} from "react";
 import {
     createMessageId,
     distillStyleFile,
@@ -8,6 +14,7 @@ import {
     streamChat,
     toApiMessages
 } from "./api";
+import { MarkdownContent } from "./MarkdownContent";
 import type { ChatMessage, StylePack } from "./types";
 
 // -- CONSTANTS
@@ -41,6 +48,26 @@ function loadStylePackArray(): StylePack[]
 function loadModelId(): string
 {
     return localStorage.getItem(modelStorageKey) ?? defaultModelId;
+}
+
+function getStatusLabel(message: ChatMessage): string | null
+{
+    if (message.role !== "assistant")
+    {
+        return null;
+    }
+
+    if (message.status === "thinking")
+    {
+        return "Pensando";
+    }
+
+    if (message.status === "streaming")
+    {
+        return "Gerando";
+    }
+
+    return null;
 }
 
 // -- STATEMENTS
@@ -119,14 +146,20 @@ export default function App()
         messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }, [messageArray, busy]);
 
-    async function handleSend(event: FormEvent)
+    async function sendMessage()
     {
-        event.preventDefault();
-
         let content = draft.trim();
 
         if (content === "" || busy)
         {
+            return;
+        }
+
+        if (!online)
+        {
+            setErrorText(
+                "LM Studio offline. Abra o app, carregue o modelo e inicie o servidor local."
+            );
             return;
         }
 
@@ -146,7 +179,8 @@ export default function App()
             {
                 id: assistantId,
                 role: "assistant",
-                content: ""
+                content: "",
+                status: "thinking"
             }
         ]);
 
@@ -169,22 +203,63 @@ export default function App()
 
                             return {
                                 ...message,
-                                content: message.content + token
+                                content: message.content + token,
+                                status: "streaming"
                             };
                         });
                     });
                 }
             });
+
+            setMessageArray((current) =>
+            {
+                return current.map((message) =>
+                {
+                    if (message.id !== assistantId)
+                    {
+                        return message;
+                    }
+
+                    return {
+                        ...message,
+                        status: "done"
+                    };
+                });
+            });
         }
         catch (error)
         {
             let message = error instanceof Error ? error.message : "Falha no chat.";
+
+            if (message === "fetch failed")
+            {
+                message =
+                    "LM Studio offline. Abra o app, carregue o modelo e inicie o servidor local.";
+            }
+
             setErrorText(message);
             setMessageArray((current) =>
             {
-                return current.filter((item) =>
+                return current.map((item) =>
                 {
-                    return !(item.id === assistantId && item.content === "");
+                    if (item.id !== assistantId)
+                    {
+                        return item;
+                    }
+
+                    if (item.content === "")
+                    {
+                        return {
+                            ...item,
+                            content: "Não foi possível gerar a resposta.",
+                            status: "error"
+                        };
+                    }
+
+                    return {
+                        ...item,
+                        status: "error"
+                    };
                 });
             });
         }
@@ -192,6 +267,23 @@ export default function App()
         {
             setBusy(false);
         }
+    }
+
+    function handleSend(event: FormEvent)
+    {
+        event.preventDefault();
+        void sendMessage();
+    }
+
+    function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>)
+    {
+        if (event.key !== "Enter" || event.shiftKey)
+        {
+            return;
+        }
+
+        event.preventDefault();
+        void sendMessage();
     }
 
     async function handleFileChange(fileList: FileList | null)
@@ -273,14 +365,62 @@ export default function App()
                             </div>
                         ) : null}
 
-                        {messageArray.map((message) => (
-                            <div
-                                key={message.id}
-                                className={`bubble ${message.role}`}
-                            >
-                                {message.content || (busy ? "…" : "")}
-                            </div>
-                        ))}
+                        {messageArray.map((message) =>
+                        {
+                            let statusLabel = getStatusLabel(message);
+                            let isThinking = message.status === "thinking";
+                            let isStreaming = message.status === "streaming";
+                            let isDone = message.status === "done";
+                            let isError = message.status === "error";
+
+                            return (
+                                <div
+                                    key={message.id}
+                                    className={[
+                                        "bubble",
+                                        message.role,
+                                        message.status ?? ""
+                                    ].filter(Boolean).join(" ")}
+                                >
+                                    {statusLabel !== null ? (
+                                        <div className={`bubble-status ${message.status}`}>
+                                            <span className="status-mark" aria-hidden="true" />
+                                            <span>{statusLabel}</span>
+                                            <span className="thinking-dots" aria-hidden="true">
+                                                <i />
+                                                <i />
+                                                <i />
+                                            </span>
+                                        </div>
+                                    ) : null}
+
+                                    {isThinking ? (
+                                        <p className="thinking-copy">Preparando a resposta…</p>
+                                    ) : null}
+
+                                    {message.role === "assistant" ? (
+                                        <MarkdownContent
+                                            content={message.content}
+                                            streaming={isStreaming}
+                                        />
+                                    ) : (
+                                        <div className="plain-text">{message.content}</div>
+                                    )}
+
+                                    {isStreaming ? (
+                                        <span className="stream-caret" aria-hidden="true" />
+                                    ) : null}
+
+                                    {isDone ? (
+                                        <div className="bubble-footer done">Resposta pronta</div>
+                                    ) : null}
+
+                                    {isError ? (
+                                        <div className="bubble-footer error">Falha na geração</div>
+                                    ) : null}
+                                </div>
+                            );
+                        })}
                         <div ref={messagesEndRef} />
                     </div>
 
@@ -290,6 +430,7 @@ export default function App()
                         <textarea
                             value={draft}
                             onChange={(event) => setDraft(event.target.value)}
+                            onKeyDown={handleComposerKeyDown}
                             placeholder="Escreva sua mensagem…"
                             disabled={busy}
                             rows={2}
@@ -299,8 +440,9 @@ export default function App()
                             type="submit"
                             disabled={busy || draft.trim() === ""}
                         >
-                            Enviar
+                            {busy ? "…" : "Enviar"}
                         </button>
+                        <p className="composer-hint">Enter envia · Shift+Enter quebra linha</p>
                     </form>
                 </section>
 
@@ -362,20 +504,24 @@ export default function App()
                     ) : null}
 
                     {stylePackArray.map((pack) => (
-                        <article key={pack.id} className="style-card">
-                            <header>
-                                <h3>{pack.fileName}</h3>
+                        <details key={pack.id} className="style-card">
+                            <summary>
+                                <span className="style-card-title">{pack.fileName}</span>
                                 <button
                                     type="button"
                                     className="ghost-button"
-                                    onClick={() => removeStylePack(pack.id)}
+                                    onClick={(event) =>
+                                    {
+                                        event.preventDefault();
+                                        removeStylePack(pack.id);
+                                    }}
                                     disabled={busy}
                                 >
                                     Remover
                                 </button>
-                            </header>
+                            </summary>
                             <pre>{pack.styleSummary}</pre>
-                        </article>
+                        </details>
                     ))}
                 </aside>
             </div>

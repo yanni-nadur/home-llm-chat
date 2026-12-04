@@ -78,6 +78,60 @@ function Test-LmStudioOnline
     }
 }
 
+function Invoke-Lms
+{
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$ArgumentArray
+    )
+
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try
+    {
+        & lms @ArgumentArray 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord])
+            {
+                Write-Host $_.ToString()
+            }
+            else
+            {
+                Write-Host $_
+            }
+        }
+
+        return $LASTEXITCODE
+    }
+    finally
+    {
+        $ErrorActionPreference = $previousErrorAction
+    }
+}
+
+function Test-LmsCliConnected
+{
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try
+    {
+        $output = & lms ps 2>&1 | Out-String
+        if ($output -match "No running LM Studio|no valid installation|Failed to start or connect")
+        {
+            return $false
+        }
+
+        return $LASTEXITCODE -eq 0
+    }
+    catch
+    {
+        return $false
+    }
+    finally
+    {
+        $ErrorActionPreference = $previousErrorAction
+    }
+}
+
 function Install-PackageIfNeeded
 {
     param(
@@ -144,6 +198,163 @@ function Ensure-Dependencies
         -ForceInstall:$ForceInstall
 }
 
+function Get-LmStudioAppLaunchInfo
+{
+    $installLocationPath = Join-Path $env:USERPROFILE ".lmstudio\apps\bionic\.internal\app-install-location.json"
+    if (Test-Path $installLocationPath)
+    {
+        try
+        {
+            $installInfo = Get-Content -Path $installLocationPath -Raw | ConvertFrom-Json
+            if ($installInfo.path -and (Test-Path $installInfo.path))
+            {
+                $argumentArray = @()
+                if ($installInfo.argv -and $installInfo.argv.Count -gt 1)
+                {
+                    $argumentArray = @($installInfo.argv | Select-Object -Skip 1)
+                }
+
+                $workingDirectory = $installInfo.cwd
+                if (-not $workingDirectory)
+                {
+                    $workingDirectory = Split-Path $installInfo.path -Parent
+                }
+
+                return [pscustomobject]@{
+                    Path = $installInfo.path
+                    ArgumentArray = $argumentArray
+                    WorkingDirectory = $workingDirectory
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    $candidatePathArray = @(
+        "D:\Personal\Programas\LM Studio\Bionic\Bionic.exe",
+        (Join-Path $env:LOCALAPPDATA "Programs\LM Studio\LM Studio.exe"),
+        (Join-Path $env:LOCALAPPDATA "LM Studio\LM Studio.exe"),
+        (Join-Path ${env:ProgramFiles} "LM Studio\LM Studio.exe")
+    )
+
+    foreach ($candidatePath in $candidatePathArray)
+    {
+        if ($candidatePath -and (Test-Path $candidatePath))
+        {
+            return [pscustomobject]@{
+                Path = $candidatePath
+                ArgumentArray = @("--run-as-service")
+                WorkingDirectory = (Split-Path $candidatePath -Parent)
+            }
+        }
+    }
+
+    return $null
+}
+
+function Test-LmStudioAppRunning
+{
+    $processArray = Get-Process -Name "Bionic","LM Studio" -ErrorAction SilentlyContinue
+    return [bool]$processArray
+}
+
+function Stop-LmStudioApp
+{
+    Write-Step "Reiniciando LM Studio/Bionic travado"
+    $killExitCode = 0
+
+    try
+    {
+        $process = Start-Process `
+            -FilePath "taskkill.exe" `
+            -ArgumentList @("/F", "/IM", "Bionic.exe") `
+            -Verb RunAs `
+            -PassThru `
+            -Wait
+        $killExitCode = $process.ExitCode
+    }
+    catch
+    {
+        & taskkill.exe /F /IM "Bionic.exe" 2>$null | Out-Null
+        & taskkill.exe /F /IM "LM Studio.exe" 2>$null | Out-Null
+    }
+
+    Start-Sleep -Seconds 2
+
+    if (Test-LmStudioAppRunning)
+    {
+        Write-Host "Nao foi possivel encerrar o Bionic automaticamente." -ForegroundColor Yellow
+        Write-Host "Feche pelo tray/Gerenciador de Tarefas e rode npm start de novo." -ForegroundColor Yellow
+        return $false
+    }
+
+    return $true
+}
+
+function Start-LmStudioApp
+{
+    $launchInfo = Get-LmStudioAppLaunchInfo
+    if (-not $launchInfo)
+    {
+        throw "Executavel do LM Studio/Bionic nao encontrado."
+    }
+
+    Write-Step "Abrindo LM Studio/Bionic"
+    $startParams = @{
+        FilePath = $launchInfo.Path
+        WorkingDirectory = $launchInfo.WorkingDirectory
+    }
+    if ($launchInfo.ArgumentArray -and $launchInfo.ArgumentArray.Count -gt 0)
+    {
+        $startParams.ArgumentList = $launchInfo.ArgumentArray
+    }
+    Start-Process @startParams | Out-Null
+}
+
+function Wait-LmsCliConnected
+{
+    param([int]$TimeoutSeconds = 60)
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline)
+    {
+        if (Test-LmsCliConnected)
+        {
+            return $true
+        }
+
+        Start-Sleep -Seconds 2
+    }
+
+    return $false
+}
+
+function Ensure-LmsCliReady
+{
+    if (Test-LmsCliConnected)
+    {
+        return
+    }
+
+    if (Test-LmStudioAppRunning)
+    {
+        $stopped = Stop-LmStudioApp
+        if (-not $stopped)
+        {
+            throw "Bionic esta rodando, mas a CLI lms nao consegue conectar."
+        }
+    }
+
+    Start-LmStudioApp
+
+    if (-not (Wait-LmsCliConnected -TimeoutSeconds 60))
+    {
+        throw "LM Studio/Bionic abriu, mas a CLI lms nao conectou a tempo."
+    }
+}
+
 function Start-LmStudioStack
 {
     param(
@@ -154,9 +365,7 @@ function Start-LmStudioStack
 
     if (-not (Test-Command "lms"))
     {
-        Write-Host "Aviso: CLI 'lms' nao encontrada. Pulando LM Studio." -ForegroundColor Yellow
-        Write-Host "Abra o LM Studio manualmente e inicie o servidor local." -ForegroundColor Yellow
-        return
+        throw "CLI 'lms' nao encontrada no PATH. Abra o Bionic/LM Studio uma vez e tente de novo."
     }
 
     if (Test-LmStudioOnline -Port $Port)
@@ -165,21 +374,33 @@ function Start-LmStudioStack
         return
     }
 
-    Write-Step "Carregando modelo no LM Studio: $Model"
-    & lms load $Model --gpu max -c $ContextLength -y
-    if ($LASTEXITCODE -ne 0)
-    {
-        throw "Falha ao carregar o modelo no LM Studio."
-    }
+    Ensure-LmsCliReady
 
     Write-Step "Iniciando servidor LM Studio na porta $Port"
-    & lms server start --port $Port
-    if ($LASTEXITCODE -ne 0)
+    $serverExitCode = Invoke-Lms -ArgumentArray @(
+        "server", "start",
+        "--port", "$Port",
+        "--cors",
+        "--bind", "0.0.0.0"
+    )
+    if ($serverExitCode -ne 0 -and -not (Test-LmStudioOnline -Port $Port))
     {
-        throw "Falha ao iniciar o servidor do LM Studio."
+        throw "Falha ao iniciar o servidor local do LM Studio na porta $Port."
     }
 
-    $deadline = (Get-Date).AddSeconds(60)
+    Write-Step "Carregando modelo: $Model"
+    $loadExitCode = Invoke-Lms -ArgumentArray @(
+        "load", $Model,
+        "--gpu", "max",
+        "-c", "$ContextLength",
+        "-y"
+    )
+    if ($loadExitCode -ne 0)
+    {
+        throw "Falha ao carregar o modelo '$Model'."
+    }
+
+    $deadline = (Get-Date).AddSeconds(90)
     while ((Get-Date) -lt $deadline)
     {
         if (Test-LmStudioOnline -Port $Port)
@@ -191,7 +412,7 @@ function Start-LmStudioStack
         Start-Sleep -Seconds 2
     }
 
-    Write-Host "Aviso: LM Studio nao respondeu a tempo. Seguindo mesmo assim." -ForegroundColor Yellow
+    throw "LM Studio nao respondeu em http://127.0.0.1:$Port/v1/models"
 }
 
 function Stop-ChildProcess
@@ -227,7 +448,7 @@ function Stop-ChildProcess
 function Stop-All
 {
     Write-Host ""
-    Write-Step "Encerrando processos..."
+    Write-Step "Encerrando processos do chat..."
     Stop-ChildProcess -Process $script:serverProcess
     Stop-ChildProcess -Process $script:webProcess
 }
@@ -280,7 +501,7 @@ try
         Write-Host "Celular: http://SEU_IP:5173  (use ipconfig para descobrir)"
     }
     Write-Host ""
-    Write-Host "Ctrl+C para parar tudo." -ForegroundColor DarkGray
+    Write-Host "Ctrl+C para parar o chat (API + web)." -ForegroundColor DarkGray
 
     while ($true)
     {
