@@ -1,0 +1,12 @@
+{
+    "name": "home-llm-chat",
+    "version": "1.0.0",
+    "private": true,
+    "scripts": {
+        "dev": "powershell -NoProfile -ExecutionPolicy Bypass -File ./start.ps1",
+        "dev:server": "npm run dev --prefix server",
+        "dev:web": "npm run dev --prefix web",
+        "start": "powershell -NoProfile -ExecutionPolicy Bypass -File ./start.ps1",
+        "start:server": "npm run start --prefix server"
+    }
+}
